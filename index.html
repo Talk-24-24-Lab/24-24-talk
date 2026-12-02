@@ -4798,6 +4798,24 @@ function sessionGet(k) {
 function sessionSet(k, v) {
   try { window.sessionStorage.setItem(k, v); } catch (e) { /* ignoré */ }
 }
+// ---------- Reprise de l'écran : Android recharge souvent la page quand on revient sur l'appli ----------
+// On retient l'onglet et la discussion ouverts (2 h au plus), pour rouvrir exactement là où on était.
+const OW_RESUME_KEY = "ow_reprise";
+const OW_RESUME_TTL = 2 * 60 * 60 * 1000;
+function resumeGet() {
+  try {
+    const r = JSON.parse(safeStore.getItem(OW_RESUME_KEY) || "null");
+    if (!r || typeof r !== "object" || !(Date.now() - (r.at || 0) < OW_RESUME_TTL)) return {};
+    return r;
+  } catch (e) { return {}; }
+}
+function resumeSet(patch) {
+  try {
+    const r = Object.assign(resumeGet(), patch, { at: Date.now() });
+    Object.keys(r).forEach((k) => { if (r[k] == null) delete r[k]; });
+    safeStore.setItem(OW_RESUME_KEY, JSON.stringify(r));
+  } catch (e) { /* stockage indisponible : on repartira de l'accueil */ }
+}
 
 // ---------- Confirmation dans la page (remplace confirm(), bloqué dans certains cadres) ----------
 // 1er appui : le bouton demande confirmation ; 2e appui dans les 5 s : l'action s'exécute.
@@ -5162,6 +5180,7 @@ tabs.forEach((btn) => {
     if (btn.dataset.view === "fav") renderFavorites();
     if (btn.dataset.view === "settings") renderSettings();
   });
+  btn.addEventListener("click", () => resumeSet({ tab: btn.dataset.view }));
 });
 
 // Bouton ⚙️ en haut à droite : ouvre les Paramètres (les onglets ne sont plus affichés).
@@ -8786,6 +8805,14 @@ const Reseau = (() => {
         startCall();
       }
     }
+    // Retour sur l'appli après un rechargement : on rouvre la discussion qui était affichée.
+    const back = resumeGet();
+    if (screen === "home" && !call && back.conv) {
+      const c = convs.find((x) => x.id === back.conv);
+      if (back.mode === "call" || back.mode === "msg") mode = back.mode;
+      if (c) await openChat(c);
+      else resumeSet({ conv: null });
+    }
   }
 
   // ---------- Temps réel : nouveaux messages + canal personnel (appels) ----------
@@ -9594,6 +9621,8 @@ const Reseau = (() => {
   } catch (e) { /* ignoré */ }
 
   function render() {
+    if (screen === "chat" && currentConv) resumeSet({ conv: currentConv.id, mode });
+    else if (screen === "home") resumeSet({ conv: null, mode });
     dropChatHistory();
     syncBar();
     updateTopbar();
@@ -11304,6 +11333,17 @@ const Reseau = (() => {
     if (call) sendSignal(call.otherId, { t: call.state === "incoming" ? "decline" : "hangup", callId: call.id });
   });
   tabBtn.addEventListener("click", open);
+
+  // Retour sur l'appli après un rechargement : on rouvre l'onglet qui était affiché
+  // (sauf arrivée par une invitation ou un appel, qui choisissent eux-mêmes l'écran).
+  (function resumeTab() {
+    if ((pendingAdd && inviteFromLink) || pendingEwCall) return;
+    const back = resumeGet();
+    if (back.mode === "call" || back.mode === "msg") mode = back.mode;
+    if (!back.tab || back.tab === "home") return;
+    const b = document.querySelector('nav.tabs button[data-view="' + back.tab + '"]');
+    if (b && !b.classList.contains("active")) b.click();
+  })();
 
   // Déjà inscrit : connexion discrète au démarrage pour recevoir messages et appels.
   if (configured && safeStore.getItem("lc_net_joined") === "1") {
